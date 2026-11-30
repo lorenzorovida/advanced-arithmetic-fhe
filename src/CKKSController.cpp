@@ -441,6 +441,26 @@ Ctxt CKKSController::multiplier4bits(const Ctxt &a, const Ctxt &b, int repetitio
     return resultpoly;
 }
 
+Ctxt CKKSController::decompose8bits(const Ctxt &a, int repetitions) {
+    vector<vector<double>> coeffs;
+
+    coeffs.push_back(read_vector_file("../coeffs/Decompose8bits/p1-451.txt"));
+    coeffs.push_back(read_vector_file("../coeffs/Decompose8bits/p2-451.txt"));
+    coeffs.push_back(read_vector_file("../coeffs/Decompose8bits/p3-451.txt"));
+    coeffs.push_back(read_vector_file("../coeffs/Decompose8bits/p4-451.txt"));
+    coeffs.push_back(read_vector_file("../coeffs/Decompose8bits/p5-451.txt"));
+    coeffs.push_back(read_vector_file("../coeffs/Decompose8bits/p6-451.txt"));
+    coeffs.push_back(read_vector_file("../coeffs/Decompose8bits/p7-451.txt"));
+    coeffs.push_back(read_vector_file("../coeffs/Decompose8bits/p8-451.txt"));
+
+    Ctxt resultpoly = context->EvalChebyshevSeriesPSBatchRepeated(a, coeffs, -1, 1, repetitions);
+
+    resultpoly = binboot(resultpoly);
+    resultpoly = clean(resultpoly);
+
+    return resultpoly;
+}
+
 Ctxt CKKSController::majoritybit(const Ctxt &a, const Ctxt &b, const Ctxt &c) {
     Ctxt total = add(add(a, b), c);
 

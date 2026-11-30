@@ -83,6 +83,10 @@ public:
     Ctxt majoritybit(const Ctxt& a, const Ctxt& b, const Ctxt& c);
     Ctxt csa4(const Ctxt& a, const Ctxt& b, const Ctxt& c, const Ctxt& d, int bits);
     Ctxt multiplier4bits(const Ctxt& a, const Ctxt& b, int repetitions);
+    // bits of values x in [0, 255]: input y = 2x/255 - 1 repeated in 8 consecutive slots (slots 8u..8u+7 = y_u);
+    // output slot 8u + k = bit k of x_u. Uses coeffs/Decompose8bits (Chebyshev on [0, 255], degree 441), then
+    // binboot and clean. `repetitions` is kept for symmetry: the fork recomputes it as slots / 8.
+    Ctxt decompose8bits(const Ctxt& a, int repetitions);
     void process_array_precomp(const std::vector<std::pair<int,int>>& mask_roll_pairs, int bits, int N);
     Ctxt process_array(const Ctxt& c, const Ctxt& c_processed, const std::vector<std::pair<int,int>>& mask_roll_pairs, int mask_size, int rep, shared_ptr<vector<DCRTPoly>> rot_precomputations);
 
@@ -132,6 +136,8 @@ public:
     void print_moduli_chain(const DCRTPoly& poly);
 
     CryptoContext<DCRTPoly> get_context();
+    // the key pair, so that other contexts (the CKKS <-> BFV bridge in main_conv.cpp) can share the secret key
+    const KeyPair<DCRTPoly>& get_key_pair() const { return key_pair; }
 
 private:
     KeyPair<DCRTPoly> key_pair; // Key pair for the cryptosystem
