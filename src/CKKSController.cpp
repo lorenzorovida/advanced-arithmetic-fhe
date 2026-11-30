@@ -1001,6 +1001,23 @@ Ctxt CKKSController::blind_rotation(const Ctxt &a, const Ctxt &index, int bits, 
     return result;
 }
 
+// The batched Chebyshev evaluation (EvalChebyshevSeriesPSBatchRepeated) assumes every polynomial in the batch has the
+// same degree. An all-zero polynomial (a LUT output bit that is always 0, e.g. square root: 14, 16, 17 at 16 bits;
+// 30, 32, 33 at 32; 62, 64, 65 at 64; 128, 129 at 128) has degree 0 and breaks EVERY slot, not only its own. Put a
+// non-zero polynomial in its place: the callers zero those slots with a mask afterwards anyway.
+static void fill_null_polynomials(vector<vector<double>>& coeffs) {
+    const auto nonzero = [](const vector<double>& p) {
+        return std::any_of(p.begin(), p.end(), [](double c) { return c != 0.0; });
+    };
+    const auto filler = std::find_if(coeffs.begin(), coeffs.end(), nonzero);
+    if (filler == coeffs.end())
+        return;
+    const vector<double> f = *filler;
+    for (auto& p : coeffs)
+        if (!nonzero(p))
+            p = f;
+}
+
 Ctxt CKKSController::div_integer(const Ctxt &num, const Ctxt &den, int bits, int zslots) {
     int LUT_BITS = 8;
 
@@ -1077,6 +1094,7 @@ Ctxt CKKSController::div_integer(const Ctxt &num, const Ctxt &den, int bits, int
     for (int i = 0; i < bits + 2; i++) coeffs.push_back(read_vector_file("../coeffs/LUTs/" + to_string(bits) + " bits/division/LUT-DIVISION-" + to_string(bits) + "-bits-" + to_string(i) + ".txt"));
     for (int i = 0; i < (bits * bits / 2) - (bits + 2); i++) coeffs.push_back(read_vector_file("../coeffs/LUTs/" + to_string(bits) + " bits/division/LUT-DIVISION-" + to_string(bits) + "-bits-0.txt")); //Garbage
 
+    fill_null_polynomials(coeffs);
     Ctxt x = get_context()->EvalChebyshevSeriesPSBatchRepeated(idx, coeffs, 0, 256, (int)(idx->GetSlots() / coeffs.size()));
     x = binboot(x);
 
@@ -1241,26 +1259,43 @@ Ctxt CKKSController::div_integer(const Ctxt &num, const Ptxt &den, int den_bitle
 }
 
 Ctxt CKKSController::div_integer(const Ctxt &num, uint128_t den, int bits, int zslots) {
-    vector<int> r = reciprocal(den, bits);
-    append_zeros(r, num->GetSlots() - r.size());
+    // floor(num / den) for every word: q = floor(num * m / 2^(bits + l)), m = ceil(2^(bits + l) / den),
+    // l = ceil(log2 den) (see Reciprocal.py). m = 2^bits + r: num * r is a multiplication, num * 2^bits a shift.
+    const int stride = bits * bits / 2;
 
-    Ctxt x = encrypt(encode(r, num->GetLevel()));
+    // keep only the `bits` slots of each word: anything left above them (e.g. sub_integer's carry in slot `bits`)
+    // would be shifted into the quotient by rot(num, -bits)
+    vector<double> wordmask(num->GetSlots(), 0.0);
+    for (int j = 0; j < zslots; j++)
+        for (int i = 0; i < bits; i++)
+            wordmask[i + j * stride] = 1;
+    Ctxt a = mult(num, wordmask);
 
-    Ctxt result = mul_integer(num, x, bits, bits, 1, 1, true);
+    // the low bits of the reciprocal, in every word
+    vector<int> r1 = reciprocal(den, bits);
+    vector<int> r(num->GetSlots(), 0);
+    for (int j = 0; j < zslots; j++)
+        for (size_t i = 0; i < r1.size(); i++)
+            r[i + j * stride] = r1[i];
 
-    // we add the last bit of the reciprocal (which is always on i guess?)
-    result = binboot(add_integer(result, rot(num, -bits), bits, false));
+    Ctxt x = encrypt(encode(r, a->GetLevel()));
 
-    int den_bitlength = bit_width(den);
+    Ctxt result = mul_integer(a, x, bits, bits, zslots, zslots, true);
 
-    generate_rotation_key(bits + den_bitlength);
+    // + num * 2^bits: the implicit top bit of the reciprocal
+    result = binboot(add_integer(result, rot(a, -bits), bits, false));
 
-    result = rot(result, bits + den_bitlength);
+    int l = 0;  // ceil(log2 den)
+    while ((uint128_t(1) << l) < den)
+        l++;
+
+    generate_rotation_key(bits + l);
+
+    result = rot(result, bits + l);
 
     vector<double> mask(num->GetSlots());
     fill(mask.begin(), mask.end(), 0.0);
     for (int j = 0; j < zslots; j++) {
-        int stride = bits * bits / 2;
         for (int i = 0; i < bits; i++) {
             mask[i + j * stride] = 1;
         }
@@ -1271,7 +1306,7 @@ Ctxt CKKSController::div_integer(const Ctxt &num, uint128_t den, int bits, int z
     return result;
 }
 
-Ctxt CKKSController::square_root_integer(const Ctxt &c, int bits, int zslots) {
+Ctxt CKKSController::square_root_integer(const Ctxt &c, int bits, int zslots, bool acceptoffbyone) {
     int LUT_BITS = 8;
 
     bool verbose = false;
@@ -1394,6 +1429,7 @@ Ctxt CKKSController::square_root_integer(const Ctxt &c, int bits, int zslots) {
     }
 
 
+    fill_null_polynomials(coeffs);
     Ctxt x = get_context()->EvalChebyshevSeriesPSBatchRepeated(idx, coeffs, 0, 256, (int)(idx->GetSlots() / coeffs.size()));
 
 
@@ -1693,7 +1729,43 @@ Ctxt CKKSController::square_root_integer(const Ctxt &c, int bits, int zslots) {
         }
     }
 
-    return binboot(mult(yrot, encode(mask, yrot->GetLevel())));
+    Ctxt r = binboot(mult(yrot, encode(mask, yrot->GetLevel())));
+
+    // Last-ULP correction, as in the plaintext reference (notebooks/Square root.ipynb): the fixed-point result can be
+    // floor(sqrt(a)) - 1, e.g. for perfect squares (1 -> 0, 16 -> 3, 25 -> 4). under = [(r + 1)^2 <= a], r += under.
+    // Compared over w = bits + 1 slots ((r + 1)^2 <= 2^bits needs bits + 1): the carry-out of
+    // (r + 1)^2 + (2^w - 1 - a), in slot w, is [(r + 1)^2 > a].
+    if (!acceptoffbyone) {
+        const int stride = bits * bits / 2, w = bits + 1;
+        vector<uint128_t> ones(context->GetRingDimension() / (bits * bits), 1);
+        Ctxt t = binboot(add_integer(r, encrypt_multi_int(ones, bits, r->GetLevel()), bits, false, false));
+        vector<double> m(r->GetSlots(), 0.0);
+        for (int z = 0; z < zslots; z++)
+            for (int j = 0; j < bits; j++)
+                m[j + z * stride] = 1;
+        t = mult(t, encode(m, t->GetLevel()));
+        Ctxt t2 = mul_integer(t, t, bits, bits, zslots, zslots, true);  // (r + 1)^2, up to 2 * bits slots
+
+        vector<double> mw(r->GetSlots(), 0.0);  // w slots per word
+        for (int z = 0; z < zslots; z++)
+            for (int j = 0; j < w; j++)
+                mw[j + z * stride] = 1;
+        t2 = binboot(mult(t2, encode(mw, t2->GetLevel())));
+        Ctxt a_bits = mult(c, encode(m, c->GetLevel()));                       // a, bits slots, zeros above
+        Ctxt not_a  = context->EvalSub(encrypt(encode(mw, a_bits->GetLevel())), a_bits);  // 2^w - 1 - a
+        Ctxt gt     = binboot(add_integer(t2, binboot(not_a), w, false, false));  // carry-out in slot w
+
+        generate_rotation_key(w);
+        gt = rot(gt, w);  // slot w -> slot 0 of each word
+        vector<double> m0(r->GetSlots(), 0.0);
+        for (int z = 0; z < zslots; z++)
+            m0[z * stride] = 1;
+        Ctxt under = context->EvalSub(encrypt(encode(m0, gt->GetLevel())), mult(gt, encode(m0, gt->GetLevel())));
+        r = binboot(add_integer(r, binboot(under), bits, false, false));
+        r = binboot(mult(r, encode(m, r->GetLevel())));
+    }
+
+    return r;
 }
 
 Ctxt CKKSController::eq_integer(const Ctxt &a, const Ctxt &b, int bits, int zslots) {
