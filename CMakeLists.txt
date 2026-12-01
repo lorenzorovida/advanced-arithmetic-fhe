@@ -44,3 +44,30 @@ target_link_libraries(AdvancedFHE PRIVATE
         OPENFHEcore
         OPENFHEbinfhe
         )
+
+# CKKS integers -> BFV(t = 256) -> CKKS integers (needs the fork's "fresh" branch, OpenFHE 1.6.1)
+add_executable(AdvancedFHEConv src/main_conv.cpp src/CKKSController.cpp src/CKKSController.h src/Utils.h)
+
+target_link_libraries(AdvancedFHEConv PRIVATE
+        OPENFHEpke
+        OPENFHEcore
+        OPENFHEbinfhe
+        )
+
+# SWIFFT (n = 64, m = 16, q = 256) in BFV between two CKKS ciphertexts (same OpenFHE requirement)
+add_executable(AdvancedFHESwifft src/main_swifft.cpp src/CKKSController.cpp src/CKKSController.h src/Utils.h)
+
+target_link_libraries(AdvancedFHESwifft PRIVATE
+        OPENFHEpke
+        OPENFHEcore
+        OPENFHEbinfhe
+        )
+
+# SWIFFT (n = 64, m = 16, q = 256) in BFV between two CKKS ciphertexts (same OpenFHE requirement)
+add_executable(AdvancedFHEOTS src/main_ots.cpp src/CKKSController.cpp src/CKKSController.h src/Utils.h)
+
+target_link_libraries(AdvancedFHEOTS PRIVATE
+        OPENFHEpke
+        OPENFHEcore
+        OPENFHEbinfhe
+        )
